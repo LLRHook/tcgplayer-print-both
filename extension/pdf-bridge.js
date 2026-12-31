@@ -9,18 +9,27 @@
   let active = null;
   const blobs = new Map();
   const live = () => active && Date.now() < active.expires;
-  async function transfer(blob, filename = 'TCGplayer_PackingSlips_native.pdf') {
+  function transfer(blob, filename = 'TCGplayer_PackingSlips_native.pdf') {
     const request = active;
-    if (!live() || request.sent || request.reading || !(blob instanceof Blob) || blob.size > MAX || blob.size < 5) return;
-    request.reading = true;
-    try {
+    if (!live() || request.sent || !(blob instanceof Blob) || blob.size > MAX || blob.size < 5) return Promise.resolve();
+    const run = async () => {
+      if (active !== request || !live() || request.sent) return;
+      const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+      if (head[0] !== 0x25 || head[1] !== 0x50 || head[2] !== 0x44 || head[3] !== 0x46 || head[4] !== 0x2d || active !== request || !live() || request.sent) return;
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-' || active !== request || !live()) return;
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      if (active !== request || !live() || request.sent) return;
+      // Encode 3-byte-aligned chunks directly to base64 to avoid concatenating
+      // a single multi-megabyte binary string before calling btoa().
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i += 32766) {
+        chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 32766))));
+      }
       request.sent = true;
-      window.postMessage({ type: 'TCGPRINT_PDF_BRIDGE', token: request.token, orderId: request.orderId, filename, pdfBase64: btoa(binary) }, location.origin);
-    } finally { request.reading = false; }
+      window.postMessage({ type: 'TCGPRINT_PDF_BRIDGE', token: request.token, orderId: request.orderId, filename, pdfBase64: chunks.join('') }, location.origin);
+    };
+    const next = request.queue.then(run, run);
+    request.queue = next.catch(() => {});
+    return next;
   }
   function candidate(blob) {
     return blob instanceof Blob && blob.size <= MAX && blob.size >= 5 && (!blob.type || /pdf|octet-stream/i.test(blob.type));
@@ -36,7 +45,7 @@
     if (event.source !== window || event.origin !== location.origin) return;
     const msg = event.data;
     if (msg?.type === 'TCGPRINT_ARM_BRIDGE' && /^[a-f0-9-]{36}$/i.test(msg.token) && ORDER.test(msg.orderId)) {
-      active = { token: msg.token, orderId: msg.orderId, expires: Date.now() + 90000, sent: false, reading: false };
+      active = { token: msg.token, orderId: msg.orderId, expires: Date.now() + 90000, sent: false, queue: Promise.resolve() };
       window.postMessage({ type: 'TCGPRINT_BRIDGE_READY', token: msg.token }, location.origin);
     } else if (msg?.type === 'TCGPRINT_DISARM' && active?.token === msg.token) {
       // Let the site's trailing FileSaver click be suppressed after a successful
@@ -51,7 +60,7 @@
     if (candidate(blob) && live()) {
       blobs.set(url, blob);
       if (blobs.size > 8) blobs.delete(blobs.keys().next().value);
-      transfer(blob).catch(() => {});
+      if (!active.sent) transfer(blob).catch(() => {});
     }
     return url;
   };
@@ -72,17 +81,26 @@
   const originalFetch = window.fetch;
   window.fetch = async function (...args) {
     const response = await originalFetch.apply(this, args);
-    if (live() && /pdf|octet-stream/i.test(response.headers.get('content-type') || '')) {
-      response.clone().blob().then(blob => transfer(blob)).catch(() => {});
+    if (live() && !active.sent && /pdf|octet-stream/i.test(response.headers.get('content-type') || '')) {
+      const rawLength = response.headers.get('content-length');
+      const declared = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : NaN;
+      if (!(declared > MAX)) {
+        response.clone().blob().then(blob => transfer(blob)).catch(() => {});
+      }
     }
     return response;
   };
   const originalSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
-    if (live()) this.addEventListener('load', () => {
-      if (!live()) return;
+    if (live() && !active.sent) this.addEventListener('load', () => {
+      if (!live() || active.sent) return;
       if (candidate(this.response)) transfer(this.response).catch(() => {});
-      else if (this.response instanceof ArrayBuffer && this.response.byteLength <= MAX) transfer(new Blob([this.response])).catch(() => {});
+      else if (this.response instanceof ArrayBuffer && this.response.byteLength <= MAX && this.response.byteLength >= 5) {
+        const head = new Uint8Array(this.response, 0, 5);
+        if (head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46 && head[4] === 0x2d) {
+          transfer(new Blob([this.response])).catch(() => {});
+        }
+      }
     }, { once: true });
     return originalSend.apply(this, args);
   };

@@ -44,6 +44,9 @@ def handle(message):
     # filesystem permissions and arbitrary local-file access entirely.
     data=message.get('pdfBase64')
     if not isinstance(data,str) or len(data)>MAX_MESSAGE: raise Rejected('PDF_BYTES_REQUIRED')
+    if len(data)%4==0:
+        pad=2 if data.endswith('==') else 1 if data.endswith('=') else 0
+        if (len(data)//4)*3-pad>MAX_PDF: raise Rejected('INVALID_OR_INCOMPLETE_PDF')
     try: raw=base64.b64decode(data,validate=True)
     except ValueError: raise Rejected('INVALID_PDF_ENCODING')
     if not raw.startswith(b'%PDF-') or len(raw)>MAX_PDF or b'%%EOF' not in raw[-1024:]: raise Rejected('INVALID_OR_INCOMPLETE_PDF')
@@ -60,19 +63,22 @@ def handle(message):
             os.replace(temporary,source)
         finally:
             if temporary.exists():temporary.unlink()
-    groups=core.parse(source)
-    if [g['id'] for g in groups]!=[oid]: raise Rejected('PDF_ORDER_MISMATCH')
-    pages=sum(len(g['pages'])+1 for g in groups)
-    output=STATE/'browser-paired'/f'{oid}-{sha[:16]}-{token}.pdf'
-    if command=='prepare':
-        core.build(source,output,groups,conf)
-        return {'ok':True,'state':'prepared','orderId':oid,'pages':pages,'sourceSha256':sha,'output':str(output)}
-    # A fresh explicit click has a new request ID and may print a completed
-    # order again. The same ID replay is idempotent, including after a crash.
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            job=core.process(source,STATE,output,expect=oid,request_id=token)
-    except (core.PrintGuardError, core.PrinterUnavailable) as error: raise Rejected(str(error))
+    # Release decoded PDF bytes before parsing, building, and completion polling.
+    del raw
+    with core.open_parsed(source) as (groups, reader):
+        if [g['id'] for g in groups]!=[oid]: raise Rejected('PDF_ORDER_MISMATCH')
+        pages=sum(len(g['pages'])+1 for g in groups)
+        output=STATE/'browser-paired'/f'{oid}-{sha[:16]}-{token}.pdf'
+        if command=='prepare':
+            core.build(source,output,groups,conf,reader=reader)
+            return {'ok':True,'state':'prepared','orderId':oid,'pages':pages,'sourceSha256':sha,'output':str(output)}
+        # A fresh explicit click has a new request ID and may print a completed
+        # order again. The same ID replay is idempotent, including after a crash.
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                job=core.process(source,STATE,output,expect=oid,request_id=token,
+                                 parsed=groups,reader=reader,source_hash=sha)
+        except (core.PrintGuardError, core.PrinterUnavailable) as error: raise Rejected(str(error))
     if not job:
         with core.connection(STATE) as db:
             row=db.execute('select state,job from print_requests where request_id=?',(token,)).fetchone()

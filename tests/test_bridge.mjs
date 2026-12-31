@@ -54,6 +54,83 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(resol
  const e = environment(); e.arm(); e.url.createObjectURL(new Blob(['not a pdf'], { type: 'application/pdf' })); await settle();
  assert.equal(e.messages.filter(x => x.type === 'TCGPRINT_PDF_BRIDGE').length, 0); tests++;
 }
+{
+ // Non-PDF blobs must only read the 5-byte header slice instead of buffering the full blob.
+ const e = environment(); e.arm();
+ let readBytes = 0;
+ class SpyBlob extends Blob {
+  async arrayBuffer() { const b = await super.arrayBuffer(); readBytes += b.byteLength; return b; }
+  slice(start, end, type) {
+   const sub = super.slice(start, end, type);
+   const orig = sub.arrayBuffer.bind(sub);
+   sub.arrayBuffer = async () => { const b = await orig(); readBytes += b.byteLength; return b; };
+   return sub;
+  }
+ }
+ e.url.createObjectURL(new SpyBlob([new Uint8Array(256 * 1024)], { type: 'application/octet-stream' }));
+ await settle();
+ assert.equal(readBytes, 5);
+ assert.equal(e.messages.filter(x => x.type === 'TCGPRINT_PDF_BRIDGE').length, 0); tests++;
+}
+{
+ // Oversized fetch responses and trailing fetches after capture must not clone the body.
+ const e = environment(); e.arm();
+ let clones = 0;
+ e.response.headers = { get: k => k.toLowerCase() === 'content-type' ? 'application/pdf' : k.toLowerCase() === 'content-length' ? String(20 * 1024 * 1024) : null };
+ e.response.clone = () => { clones++; return { blob: async () => new Blob([pdf], { type: 'application/pdf' }) }; };
+ await e.window.fetch('/oversized'); await settle();
+ assert.equal(clones, 0);
+ e.response.headers = { get: k => k.toLowerCase() === 'content-type' ? 'application/pdf' : String(pdf.length) };
+ await e.window.fetch('/real'); await settle();
+ assert.equal(clones, 1);
+ await e.window.fetch('/trailing'); await settle();
+ assert.equal(clones, 1); tests++;
+}
+{
+ // Chunked 3-byte-aligned base64 encoding must round-trip exact bytes across chunk boundaries (len % 3 = 0, 1, 2).
+ for (const extra of [0, 1, 2]) {
+  const e = environment(); e.arm();
+  const body = Buffer.alloc(32766 * 2 + extra);
+  for (let i = 0; i < body.length; i++) body[i] = i & 0xff;
+  body.set(Buffer.from('%PDF-'), 0);
+  e.url.createObjectURL(new Blob([body], { type: 'application/pdf' })); await settle();
+  const msg = e.messages.find(x => x.type === 'TCGPRINT_PDF_BRIDGE');
+  assert.ok(msg); assert.equal(Buffer.from(msg.pdfBase64, 'base64').compare(body), 0);
+ }
+ tests++;
+}
+{
+ // F3 regression: a concurrent slow non-PDF blob must not cause fetch() to miss the real PDF,
+ // regardless of whether fetch resolves before or after the decoy blob finishes peeking.
+ for (const [decoyTicks, fetchTicks] of [[5, 10], [10, 2]]) {
+  const e = environment(); e.arm();
+  class SlowDecoy extends Blob {
+   slice(...args) {
+    const sub = super.slice(...args);
+    const orig = sub.arrayBuffer.bind(sub);
+    sub.arrayBuffer = async () => {
+     for (let i = 0; i < decoyTicks; i++) await new Promise(r => setImmediate(r));
+     return orig();
+    };
+    return sub;
+   }
+  }
+  e.response.headers = { get: k => k.toLowerCase() === 'content-type' ? 'application/pdf' : String(pdf.length) };
+  e.response.clone = () => ({
+   blob: async () => {
+    for (let i = 0; i < fetchTicks; i++) await new Promise(r => setImmediate(r));
+    return new Blob([pdf], { type: 'application/pdf' });
+   }
+  });
+  e.url.createObjectURL(new SlowDecoy([new Uint8Array(4096)], { type: 'application/octet-stream' }));
+  await e.window.fetch('/native/export');
+  for (let i = 0; i < 30; i++) await new Promise(r => setImmediate(r));
+  const captured = e.messages.filter(x => x.type === 'TCGPRINT_PDF_BRIDGE');
+  assert.equal(captured.length, 1);
+  assert.deepEqual(Buffer.from(captured[0].pdfBase64, 'base64'), pdf);
+ }
+ tests++;
+}
 assert.equal(orderFromUrl('https://sellerportal.tcgplayer.com/orders/'+oid), oid);
 assert.equal(orderFromUrl('https://evil.example/orders/'+oid), null);
 const pending = { phase: 'armed', created: Date.now(), expires: Date.now()+1000 };

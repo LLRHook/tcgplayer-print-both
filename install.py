@@ -256,8 +256,8 @@ def validate_destinations(home, state, extension):
 
 
 def install(args, *, source=SOURCE, home=None, run=subprocess.run, prompt=input):
-    if sys.version_info < (3, 10):
-        raise InstallError('Python 3.10 or newer is required.')
+    if sys.version_info < (3, 11):
+        raise InstallError('Python 3.11 or newer is required.')
     home = safe_path(home or Path.home())
     state = safe_path(args.state or home / 'Library/Application Support/TCGplayerDirectPrint')
     extension = safe_path(args.extension_dir or home / 'Downloads/TCGplayer-Print-Both')

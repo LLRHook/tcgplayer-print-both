@@ -10,7 +10,7 @@ Download **TCGplayer-Print-Both.zip** from [Releases](https://github.com/LLRHook
 
 You need:
 
-- macOS 13 or newer and Python 3.10 or newer.
+- macOS 13 or newer and Python 3.11 or newer.
 - Chrome or Helium, with access to your TCGplayer seller account.
 - An installed thermal printer whose macOS driver advertises a 4×6 paper size (or verified custom paper-size limits), with 4×6 labels loaded.
 

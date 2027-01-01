@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native TCGplayer slip + matched address label, with unattended CUPS submission."""
-import argparse, collections, contextlib, datetime, hashlib, http.client, io, json, math, os, re, socket, sqlite3, struct, subprocess, sys, time, uuid
+import argparse, collections, contextlib, datetime, hashlib, http.client, json, os, re, socket, sqlite3, struct, subprocess, sys, time, uuid
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -16,30 +16,11 @@ def _pypdf():
     from pypdf import PdfReader, PdfWriter, Transformation
     return PdfReader, PdfWriter, Transformation
 
-def _pdfplumber():
-    import pdfplumber
-    return pdfplumber
-
-def _reportlab():
-    from reportlab.pdfgen import canvas
-    from reportlab.pdfbase.pdfmetrics import stringWidth
-    return canvas, stringWidth
-
 def __getattr__(name):
-    # Lazy-load heavy PDF libraries so non-PDF commands (ping, status, doctor,
-    # resolve, cleanup) skip pdfplumber/pdfminer/pypdf/reportlab startup cost
-    # while keeping direct attribute access (e.g. core.PdfReader) compatible.
+    # Keep ping and status independent of PDF startup.
     if name in {'PdfReader', 'PdfWriter', 'Transformation'}:
         PdfReader, PdfWriter, Transformation = _pypdf()
         globals().update(PdfReader=PdfReader, PdfWriter=PdfWriter, Transformation=Transformation)
-        return globals()[name]
-    if name == 'pdfplumber':
-        mod = _pdfplumber()
-        globals()['pdfplumber'] = mod
-        return mod
-    if name in {'canvas', 'stringWidth'}:
-        canvas, stringWidth = _reportlab()
-        globals().update(canvas=canvas, stringWidth=stringWidth)
         return globals()[name]
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
@@ -73,29 +54,30 @@ def locked(state):
         yield
 
 def address(page):
-    # Geometry isolates the native address column; a small tolerance recovers
-    # spaces that default PDF text extraction merges in TCGplayer's templates.
-    words = page.extract_words(x_tolerance=.5)
-    ship = next((w for w in words if w['text']=='Ship' and w['top']<120), None)
-    if ship:
-        y = ship['bottom']+2
-        stop = min((w['top'] for w in words if w['text']=='Order' and w['top']>y), default=None)
-        if stop is None or stop-2<=y:
+    words = page.words
+    ships = [w for w in words if w.text == 'Ship' and w.top < 120]
+    headings = [w for w in words if w.text == 'Shipping' and 120 < w.top < 300
+                and any(a.text == 'Address:' and abs(a.top - w.top) < 2 for a in words)]
+    if len(ships) + len(headings) > 1:
+        raise ValueError('Ambiguous address layout; use native Print Default')
+    if ships:
+        y = ships[0].bottom + 2
+        stop = min((w.top for w in words if w.text == 'Order' and w.top > y), default=None)
+        if stop is None or stop - 2 <= y:
             raise ValueError('Unsupported address layout; use native Print Default')
-        raw = page.crop((30,y,280,stop-2)).extract_text(x_tolerance=.5)
+        raw = page.crop_text(30, y, 280, stop - 2)
+    elif headings:
+        raw = page.crop_text(30, headings[0].bottom + 1, 280, 285)
+    elif any(w.text == 'Line' and 220 < w.top < 300 for w in words):
+        raw = page.crop_text(95, 145, 400, 240)
     else:
-        heading = next((w for w in words if w['text']=='Shipping' and 120<w['top']<300), None)
-        if heading and any(w['text']=='Address:' and abs(w['top']-heading['top'])<2 for w in words):
-            raw = page.crop((30,heading['bottom']+1,280,285)).extract_text(x_tolerance=.5)
-        elif any(w['text']=='Line' and 220<w['top']<300 for w in words):
-            raw = page.crop((95,145,400,240)).extract_text(x_tolerance=.5)
-        else:
-            raise ValueError('Unsupported address layout; use native Print Default')
+        raise ValueError('Unsupported address layout; use native Print Default')
     lines = [s.strip() for s in (raw or '').splitlines() if s.strip()]
     # Stop precisely at the city line and retain an optional country line.
-    city = next((i for i,s in enumerate(lines) if CITY.fullmatch(s)), None)
-    if city is None or city<2 or city>5:
+    cities = [i for i, line in enumerate(lines) if CITY.fullmatch(line)]
+    if len(cities) != 1 or not 2 <= cities[0] <= 5:
         raise ValueError('Address must contain recipient, street and US city/state/ZIP')
+    city = cities[0]
     result = lines[:city+1]
     for line in result:
         try: line.encode('cp1252')
@@ -115,24 +97,27 @@ def _reader_page_id(page):
         return None
     return (idnum, generation)
 
-def _plumber_page_id(doc, page):
-    pid = getattr(getattr(page, 'page_obj', None), 'pageid', None)
+def _miner_page_id(doc, page):
+    pid = getattr(page, 'pageid', None)
     if type(pid) is not int or pid <= 0:
         return None
+    # PDFPage exposes only the number. Check the generation pdfminer
+    # actually resolved, and fail closed if that information is unavailable.
     cached = getattr(doc, '_cached_objs', {}).get(pid)
     if cached is not None and len(cached) >= 2 and type(cached[1]) is int and cached[1] >= 0:
         return (pid, cached[1])
-    for xref in getattr(doc, 'xrefs', ()):
-        try:
-            _, _, genno = xref.get_pos(pid)
-        except KeyError:
-            continue
-        if type(genno) is int and genno >= 0:
-            return (pid, genno)
-        return None
     return None
 
-def _parse_pdf(path, reader):
+def _parse_pdf(reader):
+    from itertools import islice
+    from pdfminer.pdfdocument import PDFDocument
+    from pdfminer.pdfinterp import PDFResourceManager
+    from pdfminer.pdfpage import PDFPage
+    from pdfminer.pdfparser import PDFParser
+    from slip_text import SlipPage
+
+    if reader.is_encrypted:
+        raise ValueError('Encrypted PDFs are unsupported')
     if not 1 <= len(reader.pages) <= 64:
         raise ValueError('PDF must contain between 1 and 64 native pages')
     reader_ids = [_reader_page_id(page) for page in reader.pages]
@@ -140,46 +125,58 @@ def _parse_pdf(path, reader):
         raise ValueError('PDF contains inline or ambiguous page objects')
     if len(set(reader_ids)) != len(reader_ids):
         raise ValueError('PDF contains duplicate or ambiguous page references')
+    # Read the same open file through both parsers. Compare every indirect
+    # reference before associating any extracted address with a writer page.
+    reader.stream.seek(0)
+    doc = PDFDocument(PDFParser(reader.stream))
+    pages = list(islice(PDFPage.create_pages(doc), 65))
+    if len(pages) != len(reader_ids):
+        raise ValueError('PDF page count mismatch between parser and renderer')
+    miner_ids = [_miner_page_id(doc, page) for page in pages]
+    if None in miner_ids:
+        raise ValueError('PDF contains inline or ambiguous page objects')
+    if len(set(miner_ids)) != len(miner_ids):
+        raise ValueError('PDF contains duplicate or ambiguous page references')
+    if miner_ids != reader_ids:
+        raise ValueError('PDF page order or identity mismatch between parser and renderer')
+
     groups = collections.OrderedDict()
-    with _pdfplumber().open(path) as pdf:
-        if not 1 <= len(pdf.pages) <= 64:
-            raise ValueError('PDF must contain between 1 and 64 native pages')
-        plumber_ids = [_plumber_page_id(pdf.doc, page) for page in pdf.pages]
-        if len(plumber_ids) != len(reader_ids):
-            raise ValueError('PDF page count mismatch between parser and renderer')
-        if any(pid is None for pid in plumber_ids):
-            raise ValueError('PDF contains inline or ambiguous page objects')
-        if len(set(plumber_ids)) != len(plumber_ids):
-            raise ValueError('PDF contains duplicate or ambiguous page references')
-        if plumber_ids != reader_ids:
-            raise ValueError('PDF page order or identity mismatch between parser and renderer')
-        for index, page in enumerate(pdf.pages):
-            try:
-                text = page.extract_text(x_tolerance=.5) or ''
-                ids = set(ORDER.findall(text))
-                if len(ids) != 1:
-                    raise ValueError(f'Page {index+1} does not identify exactly one order')
-                oid = ids.pop().upper()
-                pg = PAGINATION.findall(text)
-                if len(pg) != 1:
-                    raise ValueError(f'Page {index+1} does not identify its native page count')
-                n, total = map(int, pg[0])
-                group = groups.setdefault(oid, dict(id=oid, pages=[], pagination=[], address=None))
-                group['pages'].append(index)
-                group['pagination'].append((n, total))
-                if n == 1:
-                    if group['address'] is not None:
-                        raise ValueError('Duplicate order first page in export')
-                    group['address'] = address(page)
-            finally:
-                # Close each page after extraction to release pdfminer layout
-                # objects and clear Page.get_textmap's LRU cache.
-                page.close()
-        for g in groups.values():
-            nums = g['pagination']
-            total = nums[0][1]
-            if nums != [(n, total) for n in range(1, total+1)] or g['address'] is None:
-                raise ValueError('Missing, repeated or out-of-order native continuation page')
+    resources = PDFResourceManager()
+    for index, native in enumerate(pages):
+        rendered = reader.pages[index]
+        if (native.rotate not in (0, 90, 180, 270) or native.rotate != rendered.rotation % 360
+                or native.mediabox[:2] != (0, 0) or native.mediabox != tuple(rendered.mediabox)
+                or native.cropbox != native.mediabox or tuple(rendered.cropbox) != native.mediabox):
+            raise ValueError('Unsupported PDF page geometry')
+        page = SlipPage(native, resources, index + 1)
+        text = page.text
+        ids = set(ORDER.findall(text))
+        if len(ids) != 1:
+            raise ValueError(f'Page {index+1} does not identify exactly one order')
+        oid = ids.pop().upper()
+        # A second, letter-spaced header must never disappear into body text.
+        compact = ''.join(text.split())
+        if {v.upper() for v in ORDER.findall(compact)} != {oid}:
+            raise ValueError(f'Page {index+1} does not identify exactly one order')
+        pg = list(PAGINATION.finditer(text))
+        if (len(pg) != 1 or len(PAGINATION.findall(compact)) != 1
+                or re.match(r'[ \t]+\d+[ \t]*(?:\n|$)', text[pg[0].end():])):
+            raise ValueError(f'Page {index+1} does not identify its native page count')
+        n, total = map(int, pg[0].groups())
+        group = groups.setdefault(oid, dict(id=oid, pages=[], pagination=[], address=None))
+        group['pages'].append(index)
+        group['pagination'].append((n, total))
+        if n == 1:
+            if group['address'] is not None:
+                raise ValueError('Duplicate order first page in export')
+            group['address'] = address(page)
+        del page  # Drop glyphs before interpreting the next page.
+    for g in groups.values():
+        nums = g['pagination']
+        total = nums[0][1]
+        if (total != len(nums) or g['address'] is None
+                or any(pair != (i, total) for i, pair in enumerate(nums, 1))):
+            raise ValueError('Missing, repeated or out-of-order native continuation page')
     return list(groups.values())
 
 @contextlib.contextmanager
@@ -193,42 +190,15 @@ def open_parsed(path):
         stream.seek(0)
         PdfReader, _, _ = _pypdf()
         reader = PdfReader(stream)
-        yield _parse_pdf(path, reader), reader
+        yield _parse_pdf(reader), reader
 
 def parse(path):
     with open_parsed(path) as (groups, _):
         return groups
 
-def label(lines, return_lines, oid):
-    canvas, stringWidth = _reportlab()
-    PdfReader, _, _ = _pypdf()
-    stream = io.BytesIO()
-    c = canvas.Canvas(stream, pagesize=(288,432), pageCompression=1)
-    # Landscape content inside the same portrait media box as the native slip.
-    c.translate(288,0); c.rotate(90)
-    c.setFont('Helvetica-Bold',11)
-    y=266
-    for i,s in enumerate(return_lines):
-        if stringWidth(s, 'Helvetica-Bold' if i == 0 else 'Helvetica', 11) > 314:
-            raise ValueError('Return address exceeds printable label width')
-        c.setFont('Helvetica-Bold' if i==0 else 'Helvetica',11)
-        c.drawString(18,y,s); y-=14
-    c.setLineWidth(.5); c.rect(350,217,64,53)
-    c.setFont('Helvetica',8); c.drawCentredString(382,241,'AFFIX STAMP')
-    max_unit = max(stringWidth(s,'Helvetica-Bold' if i==0 else 'Helvetica',1.0) for i,s in enumerate(lines))
-    size = 20.0 if max_unit * 20 <= 388 else min(20.0, max(11.0, math.ceil((388.0 / max_unit) * 2) / 2))
-    while max(stringWidth(s,'Helvetica-Bold' if i==0 else 'Helvetica',size) for i,s in enumerate(lines))>388 and size>11:
-        size-=.5
-    if max(stringWidth(s,'Helvetica-Bold' if i==0 else 'Helvetica',size) for i,s in enumerate(lines))>388:
-        raise ValueError('Address exceeds printable label width')
-    y=153
-    for i,s in enumerate(lines):
-        c.setFont('Helvetica-Bold' if i==0 else 'Helvetica',size)
-        c.drawString(22,y,s); y-=size*1.25
-    if y<22: raise ValueError('Address exceeds printable label height')
-    c.setFont('Helvetica',7); c.drawString(22,15,'Order '+oid)
-    c.showPage(); c.save(); stream.seek(0)
-    return PdfReader(stream).pages[0]
+def label(lines, return_lines, oid, *, writer=None):
+    from labels import label as draw_label
+    return draw_label(lines, return_lines, oid, writer=writer)
 
 def build(source, output, groups, config, *, reader=None):
     PdfReader, PdfWriter, Transformation = _pypdf()
@@ -241,13 +211,16 @@ def build(source, output, groups, config, *, reader=None):
         for g in groups:
             for index in g['pages']:
                 p=reader.pages[index]
-                if p.rotation: p.transfer_rotation_to_content()
+                if p.rotation:
+                    # pypdf 7 requires a writer-owned page for content changes.
+                    p = PdfWriter().add_page(p)
+                    p.transfer_rotation_to_content()
                 w,h=float(p.mediabox.width),float(p.mediabox.height)
                 scale=min(282/w,426/h)
                 x,y=(288-w*scale)/2,(432-h*scale)/2
                 blank=writer.add_blank_page(width=288,height=432)
                 blank.merge_transformed_page(p,Transformation().scale(scale).translate(x,y))
-            writer.add_page(label(g['address'], config['return_address'],g['id']))
+            label(g['address'], config['return_address'], g['id'], writer=writer)
         output=Path(output); output.parent.mkdir(parents=True,exist_ok=True, mode=0o700)
         os.chmod(output.parent, 0o700)
         temp=output.with_name(f'.{output.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')

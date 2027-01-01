@@ -33,6 +33,33 @@ def scan(name, data):
             raise ValueError(f'Publication gate: {label} in {name}')
 
 
+def check_lock(lock, requirements):
+    # Check each logical requirement, including inactive markers. An extra
+    # hash on one package must never compensate for an unhashed neighbor.
+    expected = {
+        'pypdf': '', 'pdfminer.six': '', 'charset-normalizer': '', 'cryptography': '',
+        'cffi': '; platform_python_implementation != "PyPy"',
+        'pycparser': '; platform_python_implementation != "PyPy" and implementation_name != "pypy"',
+        'typing-extensions': '; python_version < "3.11" or python_full_version < "3.11"',
+    }
+    pins = {}
+    for line in lock.replace('\\\n', ' ').splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        entry, sep, hashes = line.partition(' --hash=')
+        pin, marker, condition = entry.strip().partition(';')
+        name, _, version = pin.partition('==')
+        if (name in pins or name not in expected or marker + condition != expected[name]
+                or not re.fullmatch(r'\d+(?:\.\d+)*', version) or not sep
+                or not re.fullmatch(r'sha256:[0-9a-f]{64}(?:\s+--hash=sha256:[0-9a-f]{64})*', hashes)):
+            raise ValueError('Invalid runtime pin, marker or SHA-256 hash')
+        pins[name] = pin
+    if pins.keys() != expected.keys():
+        raise ValueError('Incomplete PDF runtime lock')
+    if sorted(requirements.splitlines()) != sorted([pins['pypdf'], pins['pdfminer.six']]):
+        raise ValueError('Direct PDF requirements disagree with lock')
+
+
 def verify(root=ROOT, archive=None):
     raw = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=root)
     paths = sorted({name.decode() for name in raw.split(b'\0') if name})
@@ -54,10 +81,7 @@ def verify(root=ROOT, archive=None):
         raise ValueError('Extension permissions changed; review required')
     if manifest['host_permissions'] != ['https://sellerportal.tcgplayer.com/*']:
         raise ValueError('Extension must remain limited to seller portal')
-    lock = (root / 'requirements.lock').read_text()
-    pins = re.findall(r'^([A-Za-z0-9_.-]+)==([^\s\\]+)\s*\\', lock, re.M)
-    if len(pins) != 11 or lock.count('--hash=sha256:') < len(pins):
-        raise ValueError('Expected fully hashed eleven-package runtime lock')
+    check_lock((root / 'requirements.lock').read_text(), (root / 'requirements.txt').read_text())
     if archive:
         from package import ROOT_FILES, DOC_FILES, ARCHIVE_ROOT
         import importlib.util

@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / 'native'))
 import maintenance
 import tcgprint as core
 import native_host as host
-from fixtures import make_pdf, OID, OTHER
+from fixtures import make_pdf, OID, OTHER, TextDocument
 
 
 def _draw_ship_block(doc, name='Example Customer'):
@@ -48,8 +48,9 @@ class BoundedPipelineTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_host_print_parses_once_closes_pages_and_reloads_config_under_lock(self):
-        import pdfplumber
-        import pdfplumber.page
+        import pdfminer.pdfdocument
+        from pdfminer.pdfinterp import PDFPageInterpreter
+        from pdfminer.converter import PDFPageAggregator
         import pypdf
 
         source = make_pdf(self.state / 'multi-12.pdf', pages=12)
@@ -59,24 +60,30 @@ class BoundedPipelineTests(unittest.TestCase):
             'requestId': '2112e9fa-35c3-4f84-8812-a4b69f8918b7',
             'pdfBase64': base64.b64encode(source.read_bytes()).decode('ascii'),
         }
-        counts = {'plumber_open': 0, 'plumber_pages': set(), 'page_closes': 0, 'reader_source': 0, 'digest': 0, 'load_config': 0}
+        counts = {'miner_open': 0, 'miner_pages': set(), 'page_closes': 0, 'reader_source': 0, 'digest': 0, 'load_config': 0}
 
-        orig_open = pdfplumber.open
-        orig_text = pdfplumber.page.Page.extract_text
-        orig_close = pdfplumber.page.Page.close
+        import weakref
+        previous_layout = None
+        orig_open = pdfminer.pdfdocument.PDFDocument
+        orig_text = PDFPageInterpreter.process_page
+        orig_close = PDFPageAggregator.close
         orig_reader = pypdf.PdfReader
         orig_digest = core.digest
         orig_load = core.load_config
 
         def count_open(*a, **kw):
-            counts['plumber_open'] += 1
+            counts['miner_open'] += 1
             return orig_open(*a, **kw)
 
-        def count_text(page, *a, **kw):
-            counts['plumber_pages'].add(page.page_number)
-            return orig_text(page, *a, **kw)
+        def count_text(interpreter, *a, **kw):
+            if previous_layout is not None:
+                self.assertIsNone(previous_layout(), 'Previous page layout still retained')
+            counts['miner_pages'].add(interpreter.device.pageno)
+            return orig_text(interpreter, *a, **kw)
 
         def count_close(page, *a, **kw):
+            nonlocal previous_layout
+            previous_layout = weakref.ref(page.get_result())
             counts['page_closes'] += 1
             return orig_close(page, *a, **kw)
 
@@ -98,9 +105,9 @@ class BoundedPipelineTests(unittest.TestCase):
              patch.object(core, 'printer_health', return_value={'ok': True, 'state': 'ready', 'printer': 'Mock_Queue'}), \
              patch.object(core.subprocess, 'run', return_value=fake_lp) as submit, \
              patch.object(core, 'job_status', return_value={'job-state': 9, 'job-media-sheets-completed': 13}), \
-             patch.object(pdfplumber, 'open', side_effect=count_open), \
-             patch.object(pdfplumber.page.Page, 'extract_text', count_text), \
-             patch.object(pdfplumber.page.Page, 'close', count_close), \
+             patch.object(pdfminer.pdfdocument, 'PDFDocument', side_effect=count_open), \
+             patch.object(PDFPageInterpreter, 'process_page', count_text), \
+             patch.object(PDFPageAggregator, 'close', count_close), \
              patch.object(pypdf, 'PdfReader', side_effect=count_reader), \
              patch.object(core, 'digest', side_effect=count_digest), \
              patch.object(core, 'load_config', side_effect=count_load), \
@@ -111,16 +118,16 @@ class BoundedPipelineTests(unittest.TestCase):
             self.assertEqual(len(paired.pages), 13)
             self.assertIn(OID, paired.pages[-1].extract_text())
 
-        self.assertEqual(counts['plumber_open'], 1)
-        self.assertEqual(counts['plumber_pages'], set(range(1, 13)))
-        self.assertGreaterEqual(counts['page_closes'], 12)
+        self.assertEqual(counts['miner_open'], 1)
+        self.assertEqual(counts['miner_pages'], set(range(1, 13)))
+        self.assertEqual(counts['page_closes'], 12)
         self.assertEqual(counts['reader_source'], 1)
         self.assertEqual(counts['digest'], 0)
         # host.handle loads config once for retention/prepare; process reloads under lock.
         self.assertEqual(counts['load_config'], 2)
 
-    def test_host_prepare_reuses_single_reader_and_closes_plumber_pages(self):
-        import pdfplumber.page
+    def test_host_prepare_reuses_single_reader_and_closes_miner_pages(self):
+        from pdfminer.converter import PDFPageAggregator
         import pypdf
 
         source = make_pdf(self.state / 'prep-8.pdf', pages=8)
@@ -132,7 +139,7 @@ class BoundedPipelineTests(unittest.TestCase):
         }
         closes = 0
         reader_opens = 0
-        orig_close = pdfplumber.page.Page.close
+        orig_close = PDFPageAggregator.close
         orig_reader = pypdf.PdfReader
 
         def count_close(page, *a, **kw):
@@ -147,19 +154,16 @@ class BoundedPipelineTests(unittest.TestCase):
             return orig_reader(stream, *a, **kw)
 
         with patch.object(host, 'STATE', self.state), \
-             patch.object(pdfplumber.page.Page, 'close', count_close), \
+             patch.object(PDFPageAggregator, 'close', count_close), \
              patch.object(pypdf, 'PdfReader', side_effect=count_reader):
             result = host.handle(payload)
             self.assertEqual((result['state'], result['pages']), ('prepared', 9))
         self.assertEqual(reader_opens, 1)
-        self.assertGreaterEqual(closes, 8)
+        self.assertEqual(closes, 8)
 
     def test_f1_stream_order_cannot_mix_orders_across_visual_positions(self):
-        from reportlab.pdfgen import canvas
-
         mixed = self.state / 'stream-vs-visual.pdf'
-        doc = canvas.Canvas(str(mixed), pagesize=(612, 792), invariant=True)
-        doc.setFont('Helvetica', 10)
+        doc = TextDocument(mixed)
         # Visual top line reads "Order Number: TEST0001-...", while OTHER is drawn
         # earlier in the content stream at y=430.
         doc.drawString(30, 755, 'Order Number:')
@@ -186,14 +190,11 @@ class BoundedPipelineTests(unittest.TestCase):
             submit.assert_called_once()
 
     def test_f1_split_pagination_runs_refuse_truncated_slips(self):
-        from reportlab.pdfgen import canvas
-
         for name, reverse_digit in [('split-forward.pdf', False), ('split-reverse.pdf', True)]:
             path = self.state / name
-            doc = canvas.Canvas(str(path), pagesize=(612, 792), invariant=True)
-            doc.setFont('Helvetica', 10)
+            doc = TextDocument(path)
             doc.drawString(30, 755, 'Order Number: ' + OID)
-            w = doc.stringWidth('Page 1 of 1', 'Helvetica', 10)
+            w = doc.stringWidth('Page 1 of 1')
             if reverse_digit:
                 doc.drawString(470 + w, 755, '2')
                 doc.drawString(470, 755, 'Page 1 of 1')
@@ -207,8 +208,6 @@ class BoundedPipelineTests(unittest.TestCase):
                 core.parse(path)
 
     def test_f1_second_order_in_reordered_or_per_glyph_runs_is_refused_on_any_page(self):
-        from reportlab.pdfgen import canvas
-
         def draw_reordered_second_order(doc):
             doc.drawString(100, 400, OTHER)
             doc.drawString(30, 400, 'Order Number:')
@@ -222,7 +221,7 @@ class BoundedPipelineTests(unittest.TestCase):
             x = 30
             for ch in 'Order Number: ' + OTHER:
                 doc.drawString(x, 400, ch)
-                x += doc.stringWidth(ch, 'Helvetica', 10)
+                x += doc.stringWidth(ch)
 
         for label, drawer, pages in [
             ('value-first', draw_reordered_second_order, 1),
@@ -231,9 +230,8 @@ class BoundedPipelineTests(unittest.TestCase):
             ('continuation-value-first', draw_reordered_second_order, 2),
         ]:
             path = self.state / f'{label}.pdf'
-            doc = canvas.Canvas(str(path), pagesize=(612, 792), invariant=True)
+            doc = TextDocument(path)
             for pno in range(1, pages + 1):
-                doc.setFont('Helvetica', 10)
                 doc.drawString(30, 755, 'Order Number: ' + OID)
                 doc.drawString(470, 755, f'Page {pno} of {pages}')
                 if pno == 1:
@@ -341,11 +339,11 @@ class BoundedPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate or ambiguous'):
             core.parse(dup_path)
 
-        # 3. Ambiguous pdfplumber pageid (missing/non-int or mismatched generation) fails closed.
-        with patch.object(core, '_plumber_page_id', return_value=None):
+        # 3. Ambiguous pdfminer pageid (missing/non-int or mismatched generation) fails closed.
+        with patch.object(core, '_miner_page_id', return_value=None):
             with self.assertRaisesRegex(ValueError, 'inline or ambiguous'):
                 core.parse(a)
-        with patch.object(core, '_plumber_page_id', return_value=(3, 1)):
+        with patch.object(core, '_miner_page_id', return_value=(3, 1)):
             with self.assertRaisesRegex(ValueError, 'page order or identity mismatch'):
                 core.parse(a)
 
@@ -451,11 +449,8 @@ print(json.dumps({{'pingOk': ping['ok'], 'loaded': loaded}}))
                 })
 
     def test_missing_order_stop_word_raises_clear_layout_error(self):
-        from reportlab.pdfgen import canvas
-
         malformed = self.state / 'missing-order-stop.pdf'
-        doc = canvas.Canvas(str(malformed), pagesize=(612, 792))
-        doc.setFont('Helvetica', 10)
+        doc = TextDocument(malformed)
         doc.drawString(30, 755, 'Order Number: ' + OID)
         doc.drawString(470, 755, 'Page 1 of 1')
         doc.drawString(30, 720, 'Ship To:')

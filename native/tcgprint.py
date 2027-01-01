@@ -196,6 +196,47 @@ def parse(path):
     with open_parsed(path) as (groups, _):
         return groups
 
+def slip_plan(path):
+    """Return counts in first-appearance order. No identifiers or addresses."""
+    groups = parse(path)
+    counts = [len(group['pages']) for group in groups]
+    pages = sum(counts)
+    original = (page for group in groups for page in group['pages'])
+    interleaved = any(index != page for index, page in enumerate(original))
+    return {
+        'format': 'tcg-slip-plan/v1',
+        'slips': counts,
+        'interleaved': interleaved,
+        'inputPages': pages,
+        'outputPages': pages + len(counts),
+    }
+
+
+def write_plan(source, destination=None):
+    """CLI only. Do not emit parser warnings, filenames or customer data."""
+    try:
+        with open(os.devnull, 'w') as quiet, contextlib.redirect_stderr(quiet), contextlib.redirect_stdout(quiet):
+            report = slip_plan(source)
+    except Exception:
+        print('Cannot plan this export. Use 1 to 64 native PDF pages with complete orders and no encryption.', file=sys.stderr)
+        return 1
+
+    text = json.dumps(report, separators=(',', ':')) + '\n'
+    if destination is None:
+        sys.stdout.write(text)
+        return 0
+    if destination.suffix.lower() != '.json':
+        print('Choose a new .json destination.', file=sys.stderr)
+        return 1
+    try:
+        with destination.open('x', encoding='utf-8', newline='\n') as output:
+            output.write(text)
+    except OSError:
+        print('Could not save. Choose a new, writable .json destination.', file=sys.stderr)
+        return 1
+    return 0
+
+
 def label(lines, return_lines, oid, *, writer=None):
     from labels import label as draw_label
     return draw_label(lines, return_lines, oid, writer=writer)
@@ -388,6 +429,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state',type=Path,default=DEFAULT_STATE)
     sub=parser.add_subparsers(dest='command',required=True)
+    p = sub.add_parser('plan', help='Count packing slips without printing or reading printer settings')
+    p.add_argument('source', type=Path)
+    p.add_argument('--save', type=Path, metavar='NEW.json', help='Write the counts to a new file')
     for verb in ['print','prepare','reprint']:
         p=sub.add_parser(verb); p.add_argument('source',type=Path); p.add_argument('--output',type=Path); p.add_argument('--expect-order')
     sub.add_parser('status')
@@ -395,6 +439,8 @@ def main():
     sub.add_parser('cleanup')
     p=sub.add_parser('resolve');p.add_argument('order_id');p.add_argument('--acknowledge-queue-inspected',action='store_true')
     args=parser.parse_args()
+    if args.command == 'plan':
+        return write_plan(args.source, args.save)
     if args.command in ['print','prepare','reprint']:
         process(args.source,args.state,args.output,False,args.expect_order,args.command=='prepare',
                 request_id=str(uuid.uuid4()) if args.command=='reprint' else None)
@@ -412,6 +458,6 @@ def main():
             print(json.dumps(dict(orders=[dict(id=i,state=s,job=j) for i,s,j in db.execute('select id,state,job from orders where state != "baseline"')]),indent=2))
 
 if __name__=='__main__':
-    try: main()
+    try: sys.exit(main())
     except Exception as error:
         log('error',reason=type(error).__name__,detail=str(error)); sys.exit(1)

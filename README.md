@@ -28,6 +28,32 @@ A new deliberate click can reprint a completed order. Re-delivery of the same cl
 
 The mailing label leaves space for a **physical stamp**. This product does not purchase postage or provide tracking. Weigh and check your finished envelope using your normal shipping process.
 
+## Check the batch before printing
+
+The input limit is **64 native PDF pages**, measured before adding address labels.
+Two orders with 60 and four slip pages use 66 sheets and fit this limit.
+Two orders with 60 and five slip pages exceed it. Re-export complete orders in
+separate groups. Never split a single order to fit.
+
+Open the extension popup and enter **Slip pages** and **Orders**. The estimate
+uses those numbers locally. Opening the popup still checks the helper. Editing
+the estimate sends no additional requests.
+
+To check a particular file without a printer, use the installed helper. Replace
+the directory if you installed to a custom state folder.
+
+```sh
+print_state="$HOME/Library/Application Support/TCGplayerDirectPrint"
+"$print_state/venv/bin/python3" "$print_state/browser-helper/tcgprint.py" plan "slips.pdf" --save "batch.json"
+```
+
+The optional `--save` argument requires a new JSON file. Without it the result
+goes to the terminal. This command parses the chosen PDF without reading settings,
+updating history, printing or emitting customer details. It accepts the same
+1–64 page input range as the bundled printer. It reports slip counts by order of
+first appearance, total input and output pages and whether pages interleave.
+A successful plan does not check printer settings, paper alignment or postage.
+
 ## Supported scope
 
 The native default slip is the standard input. Address extraction also has tests for the shipping-address and envelope-window layouts. US city/state/ZIP addresses with Windows-1252 characters are supported; unsupported characters or layouts fail before submission. PDFs are limited to 16 MiB and 64 original pages. Shrinking preserves the original layout and text; very small original text can remain difficult to read on a 203 dpi printer.

@@ -2,7 +2,7 @@
 
 Use fictional orders and addresses for every fixture. Do not add customer PDFs, screenshots, printer history, authentication data, or machine-specific paths. Generate examples with `tests/fixtures.py`.
 
-With Python 3.10+ and Node 24:
+With Python 3.11+ and Node 24:
 
 ```sh
 python3 -m venv .venv

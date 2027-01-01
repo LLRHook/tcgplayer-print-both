@@ -25,7 +25,7 @@ OWNER_FILE = '.tcgprint-owner.json'
 EXTENSION_ID = 'pidblibebfmenlpcbnajfcdoikdldhgj'
 EXTENSION_FILES = ('manifest.json', 'background.js', 'core.js', 'content.js',
                    'content.css', 'pdf-bridge.js', 'popup.html', 'popup.js', 'build-state.js')
-NATIVE_FILES = ('native_host.py', 'tcgprint.py', 'settings.py', 'printer.py', 'maintenance.py')
+NATIVE_FILES = ('native_host.py', 'tcgprint.py', 'settings.py', 'printer.py', 'maintenance.py', 'slip_text.py', 'labels.py')
 BROWSERS = ('net.imput.helium', 'Google/Chrome')
 QUEUE = re.compile(r'^[A-Za-z0-9_.-]{1,127}$')
 
@@ -256,8 +256,8 @@ def validate_destinations(home, state, extension):
 
 
 def install(args, *, source=SOURCE, home=None, run=subprocess.run, prompt=input):
-    if sys.version_info < (3, 10):
-        raise InstallError('Python 3.10 or newer is required.')
+    if sys.version_info < (3, 11):
+        raise InstallError('Python 3.11 or newer is required.')
     home = safe_path(home or Path.home())
     state = safe_path(args.state or home / 'Library/Application Support/TCGplayerDirectPrint')
     extension = safe_path(args.extension_dir or home / 'Downloads/TCGplayer-Print-Both')
@@ -287,7 +287,7 @@ def install(args, *, source=SOURCE, home=None, run=subprocess.run, prompt=input)
             run([str(runtime / 'bin/python3'), '-m', 'pip', 'install', '--disable-pip-version-check', '--require-hashes',
                  '-r', str(source / 'requirements.lock')], check=True)
             python = runtime / 'bin/python3'
-            run([str(python), '-c', 'import pypdf, pdfplumber, reportlab'], check=True)
+            run([str(python), '-c', 'import pypdf, pdfminer.pdfinterp, pdfminer.fontmetrics'], check=True)
         else:
             # Only for isolated installer development tests; releases use a private venv.
             python = Path(sys.executable)

@@ -1,4 +1,5 @@
 """Nonprinting receipt refresh and explicit recovery; no printer submission."""
+import os
 import re
 import time
 from pathlib import Path
@@ -79,10 +80,15 @@ def cleanup(core, state, retention_days):
             directory = state / name
             if not directory.is_dir() or directory.is_symlink():
                 continue
-            for path in directory.glob('*.pdf'):
-                if path.is_symlink():
+            with os.scandir(directory) as entries:
+                snapshot = list(entries)
+            for entry in snapshot:
+                if not entry.name.endswith('.pdf') or entry.is_symlink():
                     continue
-                if path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    deleted += 1
+                try:
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        deleted += 1
+                except FileNotFoundError:
+                    continue
         return {'ok': True, 'deleted': deleted, 'deferred': False}

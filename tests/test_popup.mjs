@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const code=fs.readFileSync(new URL('../extension/popup.js',import.meta.url),'utf8');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-function setup({response,oldWorker=false,hung=false,result,storageError,jobResponse}={}){
- const timers=new Map();const nodes=Object.fromEntries(['status','check','context','context-result','last-result','job'].map(id=>[id,{textContent:'',addEventListener(type,fn){this.click=fn;}}]));let next=0;
- vm.runInNewContext(code,{document:{getElementById:id=>nodes[id]},chrome:{storage:{local:{get:async()=>{if(storageError)throw new Error(storageError);return {lastResult:result};}}},runtime:{sendMessage:async message=>message.type==='TCGPRINT_CHECK_JOB'?jobResponse:({ok:true,printer:'Example_Queue',buildVersion:oldWorker?'old':'1.1.0'})},tabs:{query:async()=>[{id:7}],sendMessage:async()=>hung?new Promise(()=>{}):response}},Promise,JSON,setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id)});
- return{nodes,timers};
+function setup({response,oldWorker=false,hung=false,result,storageError,jobResponse,reply}={}){
+ const sent=[];const timers=new Map();const nodes=Object.fromEntries(['status','check','context','context-result','last-result','job','pages','orders','estimate'].map(id=>[id,{textContent:'',value:'',addEventListener(type,fn){this[type]=fn;}}]));let next=0;
+ vm.runInNewContext(code,{document:{getElementById:id=>nodes[id]},chrome:{storage:{local:{get:async()=>{if(storageError)throw new Error(storageError);return {lastResult:result};}}},runtime:{sendMessage:async message=>{sent.push(message.type);if(reply)return reply(message.type);return message.type==='TCGPRINT_CHECK_JOB'?jobResponse:({ok:true,printer:'Example_Queue',buildVersion:oldWorker?'old':'1.1.0'});}},tabs:{query:async()=>[{id:7}],sendMessage:async()=>hung?new Promise(()=>{}):response}},Promise,JSON,setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id)});
+ return{nodes,timers,sent};
 }
 {
  const e=setup();await settle();assert.equal(e.nodes.status.textContent,'Ready · Example_Queue');await e.nodes.context.click();assert.match(e.nodes['context-result'].textContent,/Page did not respond.*Reload/);
@@ -35,4 +35,48 @@ function setup({response,oldWorker=false,hung=false,result,storageError,jobRespo
 for (const [response, expected] of [[{ok:true,state:'completed'},'Printed ✓'],[{ok:true,state:'submitted'},'Queued'],[{ok:true,state:'uncertain'},'Printer needs attention'],[{ok:true,state:'resolved'},'Ready to reprint'],[{ok:false,error:'No print job to check.'},'No print job to check.']]) {
  const e=setup({jobResponse:response});await settle();await e.nodes.job.click();assert.equal(e.nodes.status.textContent,expected);
 }
-console.log('PASS: 13 popup no-response/timeout/cached-build/diagnostic/last-result checks; no browser or printing invoked.');
+{
+  const e=setup();
+  await settle();
+  for (const [pages,orders,pattern] of [
+    ['64','2', /66 sheets · 0 input pages/],
+    ['64','64', /128 sheets/],
+    ['65','2', /Over 64/],
+    ['1','1', /2 sheets · 63 input pages/],
+    ['1','2', /at least one/],
+    ['2','',/Enter both/],
+    ['1e2','1', /positive whole/],
+    ['03','1', /positive whole/],
+    ['3','0', /positive whole/],
+  ]) {
+    e.nodes.pages.value=pages;
+    e.nodes.orders.value=orders;
+    e.nodes.pages.input();
+    assert.match(e.nodes.estimate.textContent,pattern);
+  }
+  assert.deepEqual(e.sent,['TCGPRINT_PING']);
+}
+{
+  let finish;
+  const e=setup({reply:type=>type==='TCGPRINT_PING'
+    ? new Promise(resolve=>{finish=resolve;}) : {ok:true,state:'completed'}});
+  const checks=Array.from({length:100},()=>e.nodes.check.click());
+  assert.equal(e.nodes.check.disabled,true);
+  await e.nodes.job.click();
+  finish({ok:true,printer:'Stale',buildVersion:'1.1.0'});
+  await Promise.all(checks);
+  assert.deepEqual(e.sent,['TCGPRINT_PING','TCGPRINT_CHECK_JOB']);
+  assert.equal(e.nodes.status.textContent,'Printed ✓');
+  assert.equal(e.nodes.check.disabled,false);
+  assert.equal(e.timers.size,0);
+}
+{
+  const e=setup({reply:()=>new Promise(()=>{})});
+  const pending=e.nodes.check.click();
+  [...e.timers.values()].find(t=>t.ms===10000).fn();
+  await pending;
+  assert.match(e.nodes.status.textContent,/No status update/);
+  assert.equal(e.nodes.check.disabled,false);
+  assert.equal(e.timers.size,0);
+}
+console.log('PASS: popup diagnostics, stale responses, timeouts and local sheet counts.');

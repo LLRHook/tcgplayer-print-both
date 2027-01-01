@@ -4,7 +4,7 @@ This release supports macOS, a compatible 4×6 thermal-printer driver, and Heliu
 
 ## Before installing
 
-1. Install **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/macos/). Confirm that `python3 --version` works in Terminal. The installer creates its own Python environment; it does not use Codex or change your system packages.
+1. Install **Python 3.11 or newer** from [python.org](https://www.python.org/downloads/macos/). Confirm that `python3 --version` works in Terminal. The installer creates its own Python environment; it does not use Codex or change your system packages.
 2. Add your thermal printer in macOS **System Settings → Printers & Scanners**. Install the compatible manufacturer driver and confirm a printer self-test works on correctly oriented direct-thermal labels.
 3. The driver must advertise **4×6-inch media** or verified **Custom** size limits. Configure your preferred darkness and speed in the printer’s own settings. The installer detects the selected queue’s 4×6 media and uses the saved driver defaults; brand-specific darkness and speed controls are optional.
 4. Download and extract the public release ZIP. It expands into `TCGplayer-Print-Both-Installer`, separate from the installed extension folder. Keep the extracted source folder if you want to use its uninstaller later. No buyer data is included in this distribution.
@@ -95,7 +95,7 @@ Use your custom state path if installation used `--state`. These local commands 
 ## Troubleshooting
 
 - **Interrupted install or failed download:** rerun the installer from the complete extracted release. It records ownership before dependency bootstrap so an incomplete first install can be repaired. Private settings, saved documents, and history are not deleted by this retry.
-- **Installer stops:** confirm Python is at least 3.10, the thermal queue is installed, and the driver advertises a supported 4×6 size. Remove optional darkness/speed overrides if that driver does not support them. Use a folder your user owns. Installation paths cannot include symbolic links.
+- **Installer stops:** confirm Python is at least 3.11, the thermal queue is installed, and the driver advertises a supported 4×6 size. Remove optional darkness/speed overrides if that driver does not support them. Use a folder your user owns. Installation paths cannot include symbolic links.
 - **Helper unavailable:** rerun the installer, then reload the extension and refresh TCGplayer. The browser and helper must belong to the same macOS user.
 - **Button asks for a reload:** reload the extension, then refresh the order page. The extension rejects mismatched code versions instead of mixing old and new printing logic.
 - **Job submitted but paper did not emerge:** inspect macOS's print queue and the printer's power, connection, lid, media orientation, and self-test. Computer completion is not a physical inspection of a readable label.

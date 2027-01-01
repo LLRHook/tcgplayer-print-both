@@ -30,4 +30,4 @@ Hosted candidate checks passed: [four-job verification run](https://github.com/L
 
 ## Repeat the automated checks
 
-Use the commands in CONTRIBUTING.md. They do not print. Hosted CI repeats Python checks on Python 3.10/Linux, Python 3.12/macOS14 and Python 3.14/current macOS, Node24 component tests, advisory audit, performance budgets and ZIP publication checks. CI failures block cutting a release.
+Use the commands in CONTRIBUTING.md. They do not print. Hosted CI repeats Python checks on Python 3.11/Linux, Python 3.12/macOS15 and Python 3.14/current macOS, Node24 component tests, advisory audit, performance budgets and ZIP publication checks. CI failures block cutting a release.

@@ -1,1 +1,60 @@
-<!doctype html><html><head><meta charset="utf-8"><title>TCGplayer Print</title></head><body style="font:14px system-ui;width:260px;padding:12px"><strong>TCGplayer Print</strong><p id="status" role="status">Checking helper…</p><button id="check">Check helper</button> <button id="context">Check page</button> <button id="job">Check job</button><details style="margin-top:12px"><summary>Last result</summary><pre id="last-result" style="font:11px/1.4 monospace;white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><pre id="context-result" style="font:11px/1.4 monospace;white-space:pre-wrap;overflow-wrap:anywhere"></pre><script src="popup.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TCGplayer Print</title>
+<style>
+:root {font:14px/1.45 system-ui,sans-serif;color:#18353b;background:#f6f9f8}
+* {box-sizing:border-box}
+body {width:340px;max-width:100vw;margin:0;padding:16px}
+h1 {font-size:1.25rem;letter-spacing:-.025em;margin:0}
+p {margin:.6rem 0;overflow-wrap:anywhere}
+h2,summary {font-weight:670;font-size:1rem;margin:0}
+#status {background:#e1f0ec;padding:.65rem .8rem;border-radius:8px;color:#114d45}
+.tools,.fields {display:flex;gap:6px;flex-wrap:wrap}
+.tools button {flex:1 1 auto;font:inherit;font-weight:600;font-size:.93rem;min-height:40px;cursor:pointer;padding:6px;border:1px solid #487472;border-radius:7px;background:white;color:#114d45}
+button:hover:enabled {background:#e6f6ed}
+.tools button:disabled {cursor:default;color:#586767;background:#edf1ef}
+:focus-visible {outline:3px solid #583ab2;outline-offset:2px}
+section {padding:14px;background:white;border:1px solid #c6d8d3;border-radius:12px;margin-top:1rem}
+.note {font-size:.93rem;color:#445b60}
+label {display:block;flex:1 1 85px;font-weight:600}
+input {width:100%;margin-top:.3rem;border:1px solid #6a8181;border-radius:6px;min-height:38px;padding:.4rem .55rem;font:inherit;color:inherit}
+#estimate {margin:.7rem 0 0;color:#155747;font-weight:600}
+#estimate.warning {color:#8a3812}
+details {margin-top:.7rem}
+summary {cursor:pointer;padding:.5rem 0}
+pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:11rem;overflow:auto;font:12px/1.5 ui-monospace,monospace}
+pre:empty {display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>TCGplayer Print</h1>
+<p id="status" role="status">Checking helper…</p>
+<div class="tools">
+  <button id="check">Check helper</button>
+  <button id="context">Check page</button>
+  <button id="job">Check job</button>
+</div>
+<pre id="context-result" role="status" aria-label="Page check" tabindex="0"></pre>
+
+<section aria-labelledby="batch">
+  <h2 id="batch">Estimate 4×6 sheets</h2>
+  <p class="note">Up to 64 input pages per PDF. Each order adds one address label.</p>
+  <div class="fields">
+    <label>Slip pages<input id="pages" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+    <label>Orders<input id="orders" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+  </div>
+  <p id="estimate" role="status">Enter both counts. This estimate stays in the popup.</p>
+</section>
+
+<details>
+  <summary>Last result</summary>
+  <pre id="last-result" aria-label="Stored result" tabindex="0"></pre>
+</details>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

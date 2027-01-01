@@ -46,6 +46,40 @@ class SlipTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 core.parse(self.slip([(310, 720, extra)]))
 
+    def both_blocks(self, second, *extra):
+        return self.slip([(30, 560, 'Shipping Address:'), (320, 560, 'Order Date:'),
+                          (320, 546, 'Shipping Method: Standard'),
+                          *((30, 546 - 14 * i, line) for i, line in enumerate(second)), *extra])
+
+    def test_repeated_shipping_address_for_the_same_place_is_accepted(self):
+        same = ['Zoë (Test)', '123 Example St', 'Example City, VA 00000']
+        for second in [same, [s.upper() for s in same], [*same, 'United States']]:
+            with self.subTest(second=second):
+                self.assertEqual(core.parse(self.both_blocks(second))[0]['address'], [*same, 'United States'])
+
+    def test_two_different_addresses_are_refused(self):
+        name, street, city = 'Zoë (Test)', '123 Example St', 'Example City, VA 00000'
+        for second in [['Someone Else', street, city], [name, '124 Example St', city],
+                       [name, street + ' Apt 3', city], [name, street, 'Apt 3', city],
+                       [name, street, 'Example City, VA 00001'], [name, street], []]:
+            with self.subTest(second=second), self.assertRaisesRegex(ValueError, 'Ambiguous'):
+                core.parse(self.both_blocks(second))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            core.parse(self.both_blocks([name, street, city], (310, 600, 'Shipping Address:')))
+
+    def unreadable(self, path):
+        # 0x81 has no WinAnsi character, like a symbol glyph without a text map.
+        path.write_bytes(path.read_bytes().replace(b'~', b'\x81'))
+        return path
+
+    def test_unreadable_glyph_is_allowed_only_outside_the_facts_we_print(self):
+        groups = core.parse(self.unreadable(self.slip([(30, 475, '1. Card ~ | Near Mint')])))
+        self.assertEqual(groups[0]['address'][0], 'Zoë (Test)')
+        with self.assertRaisesRegex(ValueError, 'characters'):
+            core.parse(self.unreadable(self.slip([(100, 690, '~')])))
+        with self.assertRaisesRegex(ValueError, 'exactly one order'):
+            core.parse(self.unreadable(self.slip([(30, 475, 'Order Number: ~' + OTHER[1:])])))
+
     def test_second_city_and_unresolved_pagination_digit_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'Address'):
             core.parse(self.slip([(30, 652, 'Another City, VA 00000')]))

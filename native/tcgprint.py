@@ -11,6 +11,7 @@ PAGINATION = re.compile(r'Page\s*(\d+)\s*of\s*(\d+)', re.I)
 CITY = re.compile(r'^.+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$')
 MAX_IPP_RESPONSE = 65536
 _HASH_CHUNK = 65536
+COLUMN_GAP = 12  # Points. Wider than a space between words, narrower than between columns.
 
 def _pypdf():
     from pypdf import PdfReader, PdfWriter, Transformation
@@ -53,12 +54,30 @@ def locked(state):
         fcntl.flock(stream, fcntl.LOCK_EX)
         yield
 
+def _left_block(page, heading, count):
+    """Read `count` lines in the column under a heading, without its neighbors."""
+    from slip_text import text_rows
+    lines = []
+    for row in text_rows([w for w in page.words if w.top > heading.top + 3]):
+        start = next((i for i, w in enumerate(row) if abs(w.left - heading.left) <= 5), None)
+        if start is None:
+            continue
+        line = [row[start]]
+        for word in row[start + 1:]:
+            if word.left - line[-1].right > COLUMN_GAP:
+                break
+            line.append(word)
+        lines.append(' '.join(w.text for w in line))
+        if len(lines) == count:
+            break
+    return lines
+
 def address(page):
     words = page.words
     ships = [w for w in words if w.text == 'Ship' and w.top < 120]
     headings = [w for w in words if w.text == 'Shipping' and 120 < w.top < 300
                 and any(a.text == 'Address:' and abs(a.top - w.top) < 2 for a in words)]
-    if len(ships) + len(headings) > 1:
+    if len(ships) > 1 or len(headings) > 1:
         raise ValueError('Ambiguous address layout; use native Print Default')
     if ships:
         y = ships[0].bottom + 2
@@ -79,6 +98,11 @@ def address(page):
         raise ValueError('Address must contain recipient, street and US city/state/ZIP')
     city = cities[0]
     result = lines[:city+1]
+    # A slip can repeat the address under "Shipping Address:". Accept it only
+    # when both blocks name the same place.
+    if ships and headings and ([' '.join(s.split()).casefold() for s in result]
+                               != [s.casefold() for s in _left_block(page, headings[0], len(result))]):
+        raise ValueError('Ambiguous address layout; use native Print Default')
     for line in result:
         try: line.encode('cp1252')
         except UnicodeEncodeError: raise ValueError('Unsupported address characters; nothing was printed')
@@ -114,7 +138,7 @@ def _parse_pdf(reader):
     from pdfminer.pdfinterp import PDFResourceManager
     from pdfminer.pdfpage import PDFPage
     from pdfminer.pdfparser import PDFParser
-    from slip_text import SlipPage
+    from slip_text import SlipPage, UNREADABLE
 
     if reader.is_encrypted:
         raise ValueError('Encrypted PDFs are unsupported')
@@ -157,6 +181,9 @@ def _parse_pdf(reader):
         # A second, letter-spaced header must never disappear into body text.
         compact = ''.join(text.split())
         if {v.upper() for v in ORDER.findall(compact)} != {oid}:
+            raise ValueError(f'Page {index+1} does not identify exactly one order')
+        # An unreadable glyph must not hide the number of a second order.
+        if UNREADABLE in text and len(re.findall(r'OrderNumber:', compact, re.I)) != len(ORDER.findall(compact)):
             raise ValueError(f'Page {index+1} does not identify exactly one order')
         pg = list(PAGINATION.finditer(text))
         if (len(pg) != 1 or len(PAGINATION.findall(compact)) != 1

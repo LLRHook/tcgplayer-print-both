@@ -56,7 +56,7 @@ A successful plan does not check printer settings, paper alignment or postage.
 
 ## Supported scope
 
-The native default slip is the standard input. Address extraction also has tests for the shipping-address and envelope-window layouts. US city/state/ZIP addresses with Windows-1252 characters are supported; unsupported characters or layouts fail before submission. PDFs are limited to 16 MiB and 64 original pages. Shrinking preserves the original layout and text; very small original text can remain difficult to read on a 203 dpi printer.
+The native default slip is the standard input. Address extraction also has tests for the shipping-address and envelope-window layouts. A slip that shows both **Ship To:** and **Shipping Address:** is accepted when the two addresses match, and refused when they differ. US city/state/ZIP addresses with Windows-1252 characters are supported; unsupported characters or layouts fail before submission. PDFs are limited to 16 MiB and 64 original pages. Shrinking preserves the original layout and text; very small original text can remain difficult to read on a 203 dpi printer.
 
 The helper reads selectable text with pdfminer.six and uses pypdf to preserve the slip and draw the label. It checks that both libraries identify the same pages in the same order. Page rotation is supported when the resulting text reads upright. Scanned-only documents, encrypted files, mixed text orientations, shifted or cropped page boxes and conflicting order headers are unsupported. If a slip is rejected, use the original **Print Default** export and verify the address manually.
 

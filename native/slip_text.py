@@ -9,6 +9,9 @@ from pdfminer.pdfinterp import PDFPageInterpreter
 # Text runs may be emitted out of order, or as individual letters.
 X_GAP = 0.5
 Y_GAP = 3
+# Stands for a glyph with no text mapping, such as a symbol in a card name. It is
+# outside Windows-1252, so an address containing one is still refused.
+UNREADABLE = '\ufffd'
 LIGATURES = str.maketrans({'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi',
                            'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st'})
 
@@ -31,13 +34,15 @@ def _glyphs(container, height):
             # pdfminer already applied /Rotate. Never skip a sideways run
             # that might identify a second order.
             if (not item.upright or a <= 0 or d <= 0 or abs(b) > 1e-6 or abs(c) > 1e-6
-                    or not all(map(isfinite, item.bbox)) or not text or text.startswith('(cid:')):
-                raise ValueError('Unsupported text orientation or glyph')
+                    or not all(map(isfinite, item.bbox))):
+                raise ValueError('Unsupported text orientation')
+            if not text or text.startswith('(cid:'):
+                text = UNREADABLE
             yield Box(text.translate(LIGATURES), item.x0, height - item.y1,
                       item.x1, height - item.y0)
 
 
-def _rows(boxes):
+def text_rows(boxes):
     row = []
     for box in sorted(boxes, key=lambda b: b.top):
         if row and box.top - row[-1].top > Y_GAP:
@@ -49,7 +54,7 @@ def _rows(boxes):
 
 
 def _words(glyphs):
-    for row in _rows(glyphs):
+    for row in text_rows(glyphs):
         word = []
         for char in row:
             if word and (char.text.isspace() or char.left > word[-1].right + X_GAP
@@ -68,7 +73,7 @@ def _join(word):
 
 
 def _text(words):
-    return '\n'.join(' '.join(w.text for w in row) for row in _rows(words))
+    return '\n'.join(' '.join(w.text for w in row) for row in text_rows(words))
 
 
 class SlipPage:
